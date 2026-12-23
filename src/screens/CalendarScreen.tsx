@@ -51,7 +51,7 @@ import {
 } from "../hooks/schedules";
 import { useUnhandledCount } from "../hooks/notifications";
 import { getScheduledAlarms, type ScheduledAlarm } from "../lib/notifications";
-import { supabase } from "../lib/supabase";
+import { signOutExplicitly } from "../lib/offlineAuth";
 import type { ScheduleItem } from "../types";
 import PhotoImportSheet from "./PhotoImportSheet";
 import SearchSheet from "./SearchSheet";
@@ -1285,7 +1285,7 @@ export default function CalendarScreen({
           <Pressable
             onPress={() => {
               setMenuOpen(false);
-              void supabase.auth.signOut();
+              void signOutExplicitly();
             }}
             style={styles.menuItem}
             android_ripple={{ color: "#f6e9d1", borderless: false }}

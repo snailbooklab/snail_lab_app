@@ -1,7 +1,9 @@
 // choi-media 웹의 app/admin/notifications/_actions/notifications.ts와 같은 쿼리를 Server Action
 // 대신 supabase-js로 직접 호출한다 (RLS가 authenticated role만 보므로 로그인 세션이면 그대로 동작).
 
+import { upsertLocalSchedule } from "../lib/localDb";
 import { supabase } from "../lib/supabase";
+import { generateUuidV4 } from "../lib/uuid";
 import {
   NOTIFICATION_COLUMNS,
   type NotificationCategory,
@@ -68,18 +70,33 @@ export async function setCategory(id: string, category: NotificationCategory) {
  * 웹과 같은 두 단계(일정 insert → 알림에 schedule_id 연결)라, 어느 쪽에서 만들든 결과가 같다.
  */
 export async function createScheduleFromEvent(input: ScheduleFromEventInput) {
+  const now = new Date().toISOString();
+  const id = generateUuidV4();
   const { data: schedule, error: scheduleError } = await supabase
     .from("schedules")
     .insert({
+      id,
       date: input.date,
       title: input.title,
       memo: input.memo || null,
       remind_at: input.remindAt,
       remind_sent: false,
     })
-    .select("id")
+    .select("id, created_at, updated_at")
     .single();
   if (scheduleError) throw new Error(scheduleError.message);
+
+  await upsertLocalSchedule({
+    id: schedule.id,
+    date: input.date,
+    title: input.title,
+    memo: input.memo || null,
+    remind_at: input.remindAt,
+    created_at: schedule.created_at ?? now,
+    updated_at: schedule.updated_at ?? now,
+    deleted_at: null,
+    sync_status: "synced",
+  });
 
   const { error } = await supabase
     .from("notification_events")

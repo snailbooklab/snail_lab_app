@@ -1,4 +1,3 @@
-import type { Session } from "@supabase/supabase-js";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, StatusBar, StyleSheet, View } from "react-native";
@@ -12,7 +11,9 @@ import {
   isSupported as isListenerSupported,
 } from "./src/lib/notificationListener";
 import { initNotifications, registerPushToken } from "./src/lib/notifications";
+import { getCachedAuthUser, onExplicitSignOut, saveCachedAuthUser } from "./src/lib/offlineAuth";
 import { resyncDevice } from "./src/lib/resync";
+import { syncSchedules } from "./src/lib/scheduleSync";
 import { supabase } from "./src/lib/supabase";
 import CalendarScreen from "./src/screens/CalendarScreen";
 import LoginScreen from "./src/screens/LoginScreen";
@@ -22,14 +23,53 @@ import NotificationsScreen from "./src/screens/NotificationsScreen";
 const queryClient = new QueryClient();
 
 export default function App() {
-  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  // undefined = 확인 중, true = 로그인됨(또는 오프라인 캐시 세션), false = 로그인 화면
+  const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    let active = true;
+
+    (async () => {
+      const cached = await getCachedAuthUser();
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (!active) return;
+        if (data.session?.user) {
+          await saveCachedAuthUser(data.session.user);
+          setSignedIn(true);
+        } else {
+          // Supabase가 잠겼거나 토큰 갱신에 실패해 session이 null이어도,
+          // 마지막 로그인 캐시가 있으면 오프라인/로컬 모드로 진입을 허용한다.
+          setSignedIn(Boolean(cached));
+        }
+      } catch {
+        if (!active) return;
+        setSignedIn(Boolean(cached));
+      }
+    })();
+
     const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
-      setSession(newSession);
+      if (newSession?.user) {
+        void saveCachedAuthUser(newSession.user);
+        setSignedIn(true);
+      } else {
+        // 토큰 자동 갱신 실패로 SIGNED_OUT 이벤트가 발생해도, 사용자가 직접 로그아웃하지
+        // 않았다면(로컬 캐시가 남아 있다면) 로그인 화면으로 튕기지 않는다.
+        void getCachedAuthUser().then((cached) => {
+          if (active) setSignedIn(Boolean(cached));
+        });
+      }
     });
-    return () => sub.subscription.unsubscribe();
+
+    const unsubExplicitSignOut = onExplicitSignOut(() => {
+      if (active) setSignedIn(false);
+    });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+      unsubExplicitSignOut();
+    };
   }, []);
 
   return (
@@ -38,11 +78,11 @@ export default function App() {
         <SafeAreaProvider>
           <View style={styles.safe}>
             <StatusBar barStyle="dark-content" />
-            {session === undefined ? (
+            {signedIn === undefined ? (
               <View style={styles.center}>
                 <ActivityIndicator size="large" />
               </View>
-            ) : session ? (
+            ) : signedIn ? (
               <SignedInApp />
             ) : (
               <LoginScreen />
@@ -54,7 +94,7 @@ export default function App() {
   );
 }
 
-/** 로그인 상태일 때만 마운트 — 알림 초기화 + 동기화, 포그라운드 복귀 재동기화, Realtime 구독을 관리한다. */
+/** 로그인 상태(또는 오프라인 로컬 모드)일 때 마운트 — 로컬 DB 동기화, 알림/위젯 재동기화, Realtime 구독을 관리한다. */
 function SignedInApp() {
   const qc = useQueryClient();
   const resyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -83,18 +123,24 @@ function SignedInApp() {
   useEffect(() => {
     let cancelled = false;
 
+    async function syncAndRefresh() {
+      await syncSchedules().catch(() => {});
+      if (cancelled) return;
+      qc.invalidateQueries({ queryKey: ["schedules"] });
+      await resyncDevice();
+    }
+
     function scheduleResync(delayMs: number) {
       if (resyncTimer.current) clearTimeout(resyncTimer.current);
       resyncTimer.current = setTimeout(() => {
-        qc.invalidateQueries({ queryKey: ["schedules"] });
-        void resyncDevice();
+        void syncAndRefresh();
       }, delayMs);
     }
 
     (async () => {
       await initNotifications();
       if (cancelled) return;
-      await resyncDevice();
+      await syncAndRefresh();
       void registerPushToken();
     })();
 

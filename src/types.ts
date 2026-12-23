@@ -5,6 +5,8 @@ export type ScheduleItem = {
   memo: string | null;
   remind_at: string | null; // ISO datetime — 설정 시 이 시각에 로컬 알림 발송
   created_at: string;
+  updated_at?: string;
+  deleted_at?: string | null;
 };
 
 export type ScheduleInput = {
